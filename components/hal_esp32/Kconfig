@@ -1,0 +1,21 @@
+menu "Open Panzer"
+
+config OPENPANZER_NRF_ENABLED
+    bool "Enable NRF24L01+ receiver"
+    default n
+    help
+        Enable the NRF24L01+ transport. Channel and address remain open until
+        a documented RF hardware test has been performed.
+
+config OPENPANZER_NRF_CHANNEL
+    int "NRF24 channel"
+    range 0 125
+    default 0
+    depends on OPENPANZER_NRF_ENABLED
+
+config OPENPANZER_NRF_ADDRESS
+    string "NRF24 five-byte address"
+    default ""
+    depends on OPENPANZER_NRF_ENABLED
+
+endmenu

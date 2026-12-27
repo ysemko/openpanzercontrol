@@ -2,14 +2,14 @@
 
 | Feld | Wert |
 |---|---|
-| Version | 0.3 (ersetzt 0.2) |
-| Stand | 2026-12-26 |
+| Version | 0.4 (ersetzt 0.3) |
+| Stand | 2026-12-27 |
 | Status | Entwurf, Freigabe ausstehend |
 | Repository | `ysemko/openpanzercontrol` |
 | Zielplattform | ESP32-WROOM-32 |
 | Toolchain | ESP-IDF **v6.1.1**, C++26 (`gnu++26`) |
 
-**Änderungen gegenüber 0.2:** SAFE-Modus, `arm`-Reset, Neutral-Regel und abschaltbarer Timeout (FR-CMD-04) entfallen. Stepper und ULN2003A entfallen, Turm mit DC-Getriebemotor und AS5600. Bis zu 10 LEDs über MCP23017. Akku und BMS neu festgelegt. Funkframe auf 18 Byte geändert.
+**Änderungen gegenüber 0.3:** Timeout fest auf 500 ms; Turm ohne Winkelanschläge und mit kontinuierlicher Drehung; Rohrwinkelgrenzen panzerbezogen konfigurierbar, ohne manuelle Kalibrierung; Software-Unterspannungswarnung/-sperre entfällt zugunsten des BMS; HTTP-API-Design wird auf WP-05 verschoben.
 
 ## 0. Arbeitsregeln für den KI-Agenten
 
@@ -26,11 +26,11 @@
 
 Eingebettete Steuerung für einen 1:16-RC-Panzer (2–4 kg) mit **einem** ESP32 in der Wanne.
 
-**Ziele v1:** Fahren mit zwei Ketten, Turmdrehung, Rohrhöhe, bis zu 10 LEDs, Batteriemessung, Status per REST/JSON, Steuerung per NRF24L01+ oder HTTP. Ohne eingehende Kommandos führt der Panzer keine Aktionen aus. Fahren und Turm funktionieren ohne Server.
+**Ziele v1:** Fahren mit zwei Ketten, kontinuierliche Turmdrehung ohne Winkelanschläge, Rohrhöhe, bis zu 10 LEDs, Batteriemessung, Status und Steuerung per NRF24L01+ sowie später spezifizierter HTTP-API. Ohne eingehende Kommandos führt der Panzer keine Aktionen aus. Fahren und Turm funktionieren ohne Server.
 
 **Nicht Teil von v1:** ESP-NOW, Turm-ESP32, IR-Kampf, FPV/Video, Match-Verwaltung, Replay, autonomes Fahren, Abstandssensoren, SD-Karte, Sound, Mündungsfeuer/Rauch, Outdoor-Härtung, OTA, BLE, MQTT, Laden im Panzer.
 
-**Liefergrenze [V]:** Diese FSD beschreibt die Hull-Firmware. Fernbedienung und Relay-Server (Raspberry Pi 5 / Linux-Laptop) sind eigene Arbeitspakete mit den Schnittstellen aus §7 und §8.
+**Liefergrenze [V]:** Diese FSD beschreibt die Hull-Firmware. Fernbedienung und Relay-Server (Raspberry Pi 5 / Linux-Laptop) sind eigene Arbeitspakete mit der NRF24-Schnittstelle aus §7. Die HTTP-API wird separat in WP-05 spezifiziert und freigegeben.
 
 ## 2. Hardware
 
@@ -44,8 +44,9 @@ Eingebettete Steuerung für einen 1:16-RC-Panzer (2–4 kg) mit **einem** ESP32 
 | Kettentreiber [F] | L298N; beide H-Brücken sind durch die Ketten belegt |
 | Turmantrieb [V] | kleiner DC-Getriebemotor, z. B. N20 6 V (Typ [O]) |
 | Turmtreiber [V] | DRV8833-Modul an 5 V (eine Brücke genutzt) |
-| Turmwinkel [F] | AS5600 (I²C, 0x36), diametraler Magnet |
+| Turmwinkel [F] | AS5600 (I²C, 0x36), diametraler Magnet; Winkelanzeige modulo einer Umdrehung |
 | Rohrhöhe [F] | SG90-Servo |
+| Turm-/Rohrsignale über Drehübergang | Schleifring für elektrische Verbindungen zwischen Wanne und kontinuierlich drehendem Turm |
 | LED-Erweiterung [F] | MCP23017-Board (I²C, 0x20) |
 | Akku und BMS | siehe §2.4 |
 
@@ -99,7 +100,7 @@ Im Panzer: Stecker → Sicherung → Schalter → L298N (12 V) und Step-down (5 
 Extern:    Stecker → 12,6-V-Ladegerät
 ```
 
-Angaben zum BMS laut Händlerdaten (je nach Charge verschieden): Überladeschutz ca. 4,25–4,35 V, Tiefentladeschutz ca. 2,3–3,0 V je Zelle. Beides ist grob. Deshalb zusätzlich die Software-Unterspannungssperre (§6) und ein Ladegerät mit genau 12,6 V. Vor dem Einbau nachmessen.
+Angaben zum BMS laut Händlerdaten (je nach Charge verschieden): Überladeschutz ca. 4,25–4,35 V, Tiefentladeschutz ca. 2,3–3,0 V je Zelle. Beides ist grob; BMS-Auswahl und Schutzfunktion vor dem Einbau anhand des Datenblatts und durch Messung prüfen. Die Firmware implementiert keine Unterspannungswarnung oder -abschaltung.
 
 ### 2.5 Elektrische Vorgaben
 
@@ -111,8 +112,8 @@ Angaben zum BMS laut Händlerdaten (je nach Charge verschieden): Überladeschutz
 ## 3. Softwarearchitektur
 
 ```text
-L2 Anwendung    Quellenwahl | Fahrregelung | Turm/Rohr | Licht | Batteriepolitik
-L1 Schnittst.   NRF24-Decoder | REST/JSON | Encoder | H-Brücken | Servo | ADC | I²C
+L2 Anwendung    Quellenwahl | Fahrregelung | Turm/Rohr | Licht | Batterietelemetrie
+L1 Schnittst.   NRF24-Decoder | HTTP-API (WP-05) | Encoder | H-Brücken | Servo | ADC | I²C
 L0 Fundament    ESP-IDF 6.1.1 | FreeRTOS | WLAN | NVS | GPIO | Watchdog
 ```
 
@@ -140,9 +141,9 @@ Command: `source {NRF, HTTP}`, `throttle`, `steering`, `turret`, `gun` (je −10
 
 - **FR-CMD-01 [F, Must]** Nur eine Quelle steuert gleichzeitig. Ausgaben werden nie gemischt.
 - **FR-CMD-02 [F, Must]** NRF24 hat Vorrang vor HTTP. Wirkung ≤ 100 ms ab dem ersten gültigen Frame.
-- **FR-CMD-03 [F, Must]** Ohne gültiges Kommando innerhalb von `timeout_ms` (Standard 500 ms, ±50 ms) führt der Panzer keine Aktionen aus. Das nächste gültige Kommando wirkt sofort, ohne Reset oder Quittierung.
+- **FR-CMD-03 [F, Must]** Ohne gültiges Kommando innerhalb des fest auf 500 ms gesetzten Timeouts (zulässige Reaktionsabweichung ±50 ms) führt der Panzer keine Aktionen aus. Der Timeout ist nicht konfigurierbar. Das nächste gültige Kommando wirkt sofort, ohne Reset oder Quittierung.
 
-Eine Quelle ist **frisch**, solange `now - letzter_gültiger_Frame < timeout_ms`. Aktiv ist NRF, wenn frisch, sonst HTTP, wenn frisch, sonst keine. Der Wechsel erfolgt in beide Richtungen sofort.
+Eine Quelle ist **frisch**, solange `now - letzter_gültiger_Frame < 500 ms`. Aktiv ist NRF, wenn frisch, sonst HTTP, wenn frisch, sonst keine. Der Wechsel erfolgt in beide Richtungen sofort.
 
 | Zustand | Bedingung | Verhalten |
 |---|---|---|
@@ -180,18 +181,18 @@ Encoder [V]: Impulse per PCNT zählen, Impulse/s im Status melden. v1 fährt ung
 
 ### 5.2 Turm
 
-- **FR-TWR-01 [F, Must]** Der ESP32 steuert die Turmdrehung direkt und meldet den Winkel. Reaktion ≤ 300 ms, Toleranz ±5°. Keine unbegrenzte Drehung.
+- **FR-TWR-01 [F, Must]** Der ESP32 steuert die Turmdrehung direkt und meldet den Winkel. Reaktion ≤ 300 ms, Toleranz ±5°. Der Turm hat keine Winkelanschläge und darf kontinuierlich in beide Richtungen drehen.
 - `turret` ist eine **Drehgeschwindigkeit** (0 = stehen). DRV8833: Wert > 0 → PWM auf IN1, IN2 = 0; < 0 → IN1 = 0, PWM auf IN2; 0 → beide 0. `duty = |turret| * turret_max_duty / 1000`, Default `turret_max_duty` = 1023.
-- Winkelgrenzen aus dem Profil, Platzhalter ±90° [O]. An oder über der Grenze nur Bewegung zurück.
-- AS5600: `angle = wrap180((raw - zero_raw) * 360 / 4096) / gear_ratio`. Sitzt der Magnet auf der Turmachse, ist `gear_ratio` = 1. Bei Übersetzung > 1 muss die Software Umläufe mitzählen; bis dahin nur 1 unterstützen [V].
+- Es gibt keine Software-Winkelgrenzen oder winkelabhängige Richtungsumkehr. AS5600-Winkel werden modulo einer Umdrehung als `wrap180((raw - zero_raw) * 360 / 4096)` gemeldet; der Status zählt keine Gesamtumdrehungen. Der Sensor-/Magnetaufbau darf die kontinuierliche Drehung nicht mechanisch begrenzen.
 - Sensor fehlt, meldet keinen Magneten oder Werte > 100 ms alt → Turm steht, Fehlerflag, Rest funktioniert.
+- Elektrische Verbindungen zwischen Wanne und drehendem Turm, insbesondere zum Rohrservo, werden über einen Schleifring geführt. Auslegung und mechanische Integration sind Hardware-Abnahmepunkte.
 
 ### 5.3 Rohrhöhe
 
-- **FR-GUN-01 [F, Must]** Servosteuerung. Bewegung ≤ 200 ms, Toleranz ±2°. Nie ein Puls außerhalb der konfigurierten Grenzen.
-- `gun` ist eine **Position**: −1000 = Minimum, 0 = Neutral, +1000 = Maximum, je Halbbereich linear.
-- 50 Hz. Bis zur Kalibrierung 1000 / 1500 / 2000 µs [V], Grenzen [O].
-- Beim Boot neutral; in IDLE letzte Position halten.
+- **FR-GUN-01 [F, Must]** Servosteuerung. Bewegung ≤ 200 ms, Toleranz ±2°. Die Rohrwinkelgrenzen sind pro Panzer in Grad konfigurierbar; manuelle Kalibrierung findet nicht statt.
+- `gun` bleibt eine normierte Position: −1000 bildet auf `gun_min_deg`, 0 auf 0°, +1000 auf `gun_max_deg` ab. Beide Halbbereiche sind linear. Die Konfiguration muss `gun_min_deg ≤ 0 ≤ gun_max_deg` und `gun_min_deg < gun_max_deg` erfüllen. Das Beispiel −5° bis +20° ist kein allgemeiner Default.
+- 50 Hz; feste Pulsabbildung: −1000 / 0 / +1000 → 1000 / 1500 / 2000 µs. Keine manuelle Puls-Kalibrierung; keine Pulse außerhalb 1000–2000 µs.
+- Beim Boot wird 0° (1500 µs) angefordert; in IDLE bleibt die letzte Position erhalten. Ohne gültiges Panzerprofil bleibt der Servo bei 0° und nicht-null Rohrkommandos werden nicht ausgeführt.
 
 ### 5.4 Licht
 
@@ -203,10 +204,13 @@ Encoder [V]: Impulse per PCNT zählen, Impulse/s im Status melden. v1 fährt ung
 ## 6. Batterie
 
 - **FR-BAT-01 [F, Must]** Spannung fortlaufend messen und melden, Aktualisierung ≤ 1 s, ±2 % nach Kalibrierung. Fehlende oder unkalibrierte Werte nie als gültig melden.
-- **FR-BAT-02 [O, Must]** Warn- und Abschaltschwelle werden nach Messungen unter Last freigegeben und **nicht fest einkodiert**. Ausgangspunkt für die Messungen: Warnung 10,2 V, Abschaltung 9,3 V (Packspannung). Ohne Konfiguration: keine Warnung/Sperre, Status `thresholds_configured:false`.
-- **FR-BAT-03 [V, Must]** Unterschreitet die Spannung die Abschaltschwelle, sperrt die Firmware Ketten und Turm bis zum Neustart (also bis zum Akkuwechsel). Dies ist reiner Zellenschutz, unabhängig vom Kommandoempfang. Status und Funkempfang laufen weiter.
+Die Firmware misst und meldet die Batteriespannung, implementiert aber keine
+Unterspannungswarnung, Abschaltschwelle oder Aktorsperre. Automatische
+Unterspannungsabschaltung ist Aufgabe des BMS und liegt außerhalb des
+Firmwareumfangs. Ungültige ADC-Werte werden als ungültig gemeldet.
 
-Umsetzung [V]: `esp_adc` Oneshot mit Kalibrierung, Abtastung 20 ms, `Vbat_mV = round(Vadc_mV * 122 / 22 * cal_factor)`. Entscheidung nach 5 aufeinanderfolgenden Unterschreitungen (`<`). Warnung wird ab Schwelle + 150 mV zurückgenommen. Ungültige Messung: Fehlerflag, keine Sperre (das BMS bleibt als Schutz).
+Umsetzung [V]: `esp_adc` Oneshot mit Kalibrierung, Abtastung 20 ms,
+`Vbat_mV = round(Vadc_mV * 122 / 22 * cal_factor)`.
 
 ## 7. NRF24L01+-Schnittstelle
 
@@ -238,73 +242,39 @@ Sequenz: akzeptiert, wenn `uint16(seq - last)` in 1…32767 liegt. Duplikate und
 
 Kanal 76, 5-Byte-Adresse `PZR01`, 1 Mbit/s, Hardware-CRC 2 Byte, Nutzlast 18 Byte, Auto-ACK an; konfigurierbar. Minimalen Treiber in `core` über `ISpiDevice` schreiben (ESP-IDF bringt keinen mit).
 
-## 8. REST/JSON-Schnittstelle
+## 8. HTTP-API (Design ausstehend)
 
-- **FR-HTTP-01 [F, Must]** HTTP für Kommandos und Status. Kommandoannahme ≤ 200 ms, Status ≤ 500 ms.
-- **FR-HTTP-02 [F, Must]** Fehlerhafte, außerhalb des Bereichs liegende oder veraltete Kommandos mit 4xx ablehnen; Aktoren unverändert, Timeout nicht verlängert.
-- **FR-HTTP-03 [F, Should]** Status meldet Batterie, Motoren, Turm, Rohr, LEDs und Kommunikation mit Einheiten und Zeitangaben.
+HTTP ist als zusätzliche Kommandoquelle und Statuszugang vorgesehen. Die
+HTTP-API ist noch nicht konzipiert oder freigegeben. Endpunkte, JSON-Schema,
+Fehlerantworten, Sequenz-/Sessionregeln, Konfigurationszugriff,
+Authentifizierung und API-Tests werden in WP-05 entworfen, mit
+`docs/API.md` abgestimmt und vor der Implementierung freigegeben. Frühere
+API-Beispiele oder Testentwürfe gelten nicht als Implementierungsvertrag.
 
-Endpunkte [V]: `POST /api/v1/command`, `GET /api/v1/status`, `GET|PUT /api/v1/config`.
-
-### 8.1 Kommando
-
-```json
-{"v":1,"session":305419896,"seq":42,
- "throttle":500,"steering":-200,"turret":0,"gun":250,"leds":5}
-```
-
-Alle Felder sind Pflicht. Unbekannte oder doppelte Felder, falsche Typen, Kommazahlen und Daten hinter dem Objekt sind Fehler. `session` und `seq` sind u32. Innerhalb einer Session muss `seq` steigen. Eine neue Session wird erst angenommen, wenn die HTTP-Quelle abgelaufen ist.
-
-| Fall | Status | Antwort |
-|---|---:|---|
-| angenommen | 200 | `{"accepted":true,"applied":true,"state":"ACTIVE"}` |
-| gültig, aber NRF hat Vorrang | 200 | `applied:false`, `reason:"nrf_priority"` |
-| kaputtes JSON, Feld fehlt/unbekannt/falscher Typ | 400 | `{"accepted":false,"error":"…"}` |
-| veraltete `seq` oder fremde Session | 409 | dito |
-| Body > 512 Byte | 413 | dito |
-| `Content-Type` nicht `application/json` | 415 | dito |
-| Wert außerhalb des Bereichs, `v` unbekannt | 422 | dito |
-
-Bei Batteriesperre: `applied:true` für LEDs und Rohr, `reason:"drive_locked"`.
-
-### 8.2 Status
-
-```json
-{"v":1,"uptime_ms":123456,"state":"ACTIVE","source":"NRF","timeout_ms":500,
- "battery":{"mv":11520,"valid":true,"age_ms":12,"warning":false,
-            "drive_locked":false,"thresholds_configured":false},
- "motors":{"left_permille":300,"right_permille":300,"left_ticks_s":0,"right_ticks_s":0},
- "turret":{"angle_deg":12.5,"valid":true,"age_ms":8},
- "gun":{"angle_deg":null,"pulse_us":1500},
- "leds":5,
- "comms":{"nrf_ok":true,"nrf_age_ms":15,"http_age_ms":null,"wifi":true},
- "faults":[]}
-```
-
-`state`: `BOOT`, `IDLE`, `ACTIVE`; `source`: `NRF`, `HTTP`, `null`. Ungültige Messwerte sind `null` mit `valid:false`. `gun.angle_deg` bleibt `null` ohne Winkelkalibrierung (keine Servo-Rückmeldung).
-
-### 8.3 Netzwerk und Sicherheit
-
-- **NFR-SEC-01 [F, Should]** Nur im Betreibernetz erreichbar, nie aus dem Internet (keine Portweiterleitung).
-- Fremde WLAN-Nutzer können die API aufrufen, Funksignale können wiederholt oder eingeschleust werden. **Akzeptiertes Risiko v1:** keine Authentifizierung oder Verschlüsselung; vor öffentlichem oder geteiltem Betrieb neu bewerten.
-- [V] WLAN-Station, Zugangsdaten per NVS/Kconfig, nie im Repository. Power-Save aus. Keine CORS-Freigaben. Reconnect mit Backoff ohne den Control-Task zu blockieren.
+Die API muss den gemeinsamen Control-Pfad verwenden und darf den Control-Task
+nicht blockieren. Die übergeordnete Netzgrenze (nur Betreibernetz, keine
+Portweiterleitung) bleibt eine Sicherheitsanforderung; konkrete
+Authentifizierungs- und Transportregeln sind Teil des späteren API-Designs.
 
 ## 9. Konfiguration
 
 | Parameter | Default | Bereich / Status |
 |---|---|---|
-| `timeout_ms` | 500 | 100–2000, nicht abschaltbar |
+| Kommando-Timeout | 500 ms | fest, nicht konfigurierbar |
 | `accel_permille_s` | 2000 | 100–10000 [V] |
-| `battery_warn_mv`, `battery_shutdown_mv` | nicht gesetzt | [O]; shutdown < warn |
 | `battery_cal_factor` | 1.0 | 0.9–1.1 |
-| `turret_min_deg` / `turret_max_deg` | −90 / +90 | [O] |
 | `turret_zero_raw` | 0 | 0–4095 [O] |
 | `turret_max_duty` | 1023 | 0–1023 |
-| `gun_min_us` / `neutral` / `max` | 1000 / 1500 / 2000 | 500–2500, streng steigend [O] |
+| `gun_min_deg` / `gun_max_deg` | pro Panzerprofil | Grad; `min ≤ 0 ≤ max` und `min < max`; Beispiel −5° bis +20° |
+| Rohr-Pulsabbildung | 1000 / 1500 / 2000 µs | fest für −1000 / 0° / +1000; keine manuelle Kalibrierung |
 | `motor_invert_left/right`, `turret_invert` | false | |
 | `nrf_channel`, `nrf_address` | 76, `PZR01` | [O] |
 
-Speicherung in NVS mit Schema-Version; beschädigte Werte → Defaults und Fehlerflag. `PUT /api/v1/config`: nur in IDLE (sonst 409), Teilupdate, ganz oder gar nicht.
+Speicherung in NVS mit Schema-Version; beschädigte Werte → Defaults und
+Fehlerflag. Das Panzerprofil mit Rohrwinkelgrenzen wird als Konfiguration
+bereitgestellt; konkrete Werte sind fahrzeugspezifisch und nicht durch einen
+allgemeinen Default ersetzt. HTTP-Konfigurationszugriff wird erst in WP-05
+spezifiziert.
 
 ## 10. Zuverlässigkeit
 
@@ -321,7 +291,7 @@ Speicherung in NVS mit Schema-Version; beschädigte Werte → Defaults und Fehle
 Hinweise für ESP-IDF 6.x:
 - `gnu++26` ist Standard; Warnungen gelten per Default als Fehler. Nicht abschalten.
 - Alte Treiber-APIs sind entfernt. Verwenden: `esp_driver_gpio`, `esp_driver_ledc`, `esp_driver_pcnt`, `esp_driver_spi`, `esp_driver_i2c`, `esp_adc`.
-- cJSON ist nicht mehr eingebaut: `espressif/cjson: "^1.7.19"` in `idf_component.yml`, `dependencies.lock` einchecken.
+- cJSON v1.7.18 wird für das Host-Testgerüst verwendet. Dies legt weder HTTP-Endpunkte noch ein JSON-Schema fest; eine Firmware-JSON-Abhängigkeit bleibt bis zum API-Design in WP-05 offen.
 - C++: RAII, keine rohen `new`/`delete`, keine Exceptions im Control-Pfad.
 
 ```bash
@@ -334,11 +304,15 @@ idf.py set-target esp32 && idf.py build
 idf.py -C test/target set-target esp32 flash monitor
 ```
 
-Host-Tests [V]: doctest v2.4.12 und cJSON v1.7.19 per CMake `FetchContent`, mit AddressSanitizer und UBSan. CI-Jobs: `host-tests`, `firmware` (Container `espressif/idf:v6.1.1`), Build der Target-Test-App.
+Host-Tests: doctest v2.4.12 und cJSON v1.7.18 per CMake `FetchContent`,
+Revisionen in `test/host/dependencies.lock.cmake`, mit AddressSanitizer und
+UBSan. Die cJSON-Auswahl gilt nur für das Testgerüst. CI-Jobs: `host-tests`,
+`firmware` (Container `espressif/idf:v6.1.1`), Build der Target-Test-App.
 
 ## 12. Unit-Tests (Host)
 
-Testnamen beginnen mit der ID. Fakes für alle Interfaces, keine echten Wartezeiten. Wenn nicht anders angegeben: `timeout_ms=500`.
+Testnamen beginnen mit der ID. Fakes für alle Interfaces, keine echten
+Wartezeiten. Der Kommando-Timeout ist fest 500 ms.
 
 ### 12.1 CRC und Funk — FR-NRF-01/02
 
@@ -377,7 +351,7 @@ C: 52 01 01 00 FF FF 18 FC E8 03 18 FC E8 03 FF 03 BE D5
 | UT-CMD-07 | NRF 100 Hz und HTTP gegensätzlich, 2 s | jeder Zyklus folgt NRF |
 | UT-CMD-08 | NRF läuft ab, HTTP frisch | direkt HTTP |
 | UT-CMD-09 | `now_ms` über den u32-Überlauf | Timeout weiterhin 500 ms |
-| UT-CMD-10 | `timeout_ms=200` | IDLE nach 200 ms |
+| UT-CMD-10 | Timeoutwert | bleibt fest 500 ms, Konfiguration kann ihn nicht verändern |
 | UT-CMD-11 | WLAN-Ausfall während NRF aktiv | keine Änderung |
 
 ### 12.3 Antrieb — FR-DRV-01…03
@@ -403,49 +377,33 @@ C: 52 01 01 00 FF FF 18 FC E8 03 18 FC E8 03 FF 03 BE D5
 |---|---|---|
 | UT-TUR-01 | turret=+1000 / −500, Winkel 0° | IN1=1023, IN2=0 / IN1=0, IN2=511 |
 | UT-TUR-02 | turret=0 oder IDLE | IN1=IN2=0 |
-| UT-TUR-03 | Winkel +90°, turret >0 / <0 | gesperrt / erlaubt |
-| UT-TUR-04 | Winkel −90°, turret <0 / >0 | gesperrt / erlaubt |
+| UT-TUR-03 | Turm dreht bei AS5600-Winkel nahe +180° weiter | kein softwareseitiger Anschlag oder Richtungswechsel |
+| UT-TUR-04 | Turm dreht bei AS5600-Winkel nahe −180° weiter | kein softwareseitiger Anschlag oder Richtungswechsel |
 | UT-TUR-05 | Sensor ungültig oder 101 ms alt | Motor aus, Fehlerflag |
-| UT-TUR-06 | zero=0: raw 1024 / 3072; zero=4000: raw 100 | +90° / −90° / +17,2° (±0,1°) |
-| UT-GUN-01 | −1000 / 0 / 500 / 1000 | 1000 / 1500 / 1750 / 2000 µs |
-| UT-GUN-02 | Kalibrierung 1100/1500/1800, Eingabe −500 / 500 | 1300 / 1650 µs |
+| UT-TUR-06 | zero=0: raw 1024 / 3072; zero=4000: raw 100 | +90° / −90° / +17,2° (±0,1°), Winkel modulo einer Umdrehung |
+| UT-GUN-01 | −1000 / 0 / +1000 | Winkel `gun_min_deg` / 0° / `gun_max_deg`; Pulse 1000 / 1500 / 2000 µs |
+| UT-GUN-02 | Profil −5°…+20°, Eingabe −500 / +500 | −2,5° / +10°; Pulse 1250 / 1750 µs |
+| UT-GUN-03 | fehlendes oder ungültiges Profil | 0°/1500 µs halten; nicht-null Kommando ablehnen |
 | UT-LED-01 | Maske 0, 1, 512, 1023 | GPA/GPB-Bits entsprechend; GPB2 unabhängig |
 | UT-LED-02 | unveränderte Maske, mehrere Zyklen | kein erneuter I²C-Schreibzugriff (Verbindungs-LED konstant) |
 | UT-LED-03 | ACTIVE / IDLE | GPB2 an / 2 Hz |
 | UT-LED-04 | I²C-Fehler, danach ok | Neuinitialisierung, letzte Maske geschrieben |
 
-### 12.5 Batterie — FR-BAT-01…03
-
-Testwerte: Warnung 10500 mV, Abschaltung 9900 mV.
+### 12.5 Batterie-Telemetrie — FR-BAT-01
 
 | ID | Szenario | Erwartung |
 |---|---|---|
 | UT-BAT-01 | Vadc=2000 mV, cal=1.0 | 11091 mV |
-| UT-BAT-02 | ADC-Fehler | `valid=false`, kein Zahlenwert, keine Sperre |
-| UT-BAT-03 | keine Schwellen, 8000 mV | keine Warnung/Sperre |
-| UT-BAT-04 | 4 × 10400, dann 11000 | keine Warnung |
-| UT-BAT-05 | 5 × 10400 | Warnung, keine Sperre |
-| UT-BAT-06 | Warnung aktiv: 10600, dann 10650 | bleibt / wird aufgehoben |
-| UT-BAT-07 | 5 × 9800, danach 12000 | Ketten und Turm bleiben gesperrt |
-| UT-BAT-08 | Sperre aktiv, neues Kommando mit leds=3, gun=500 | LEDs und Rohr folgen, Motoren aus |
+| UT-BAT-02 | ADC-Fehler | `valid=false`, kein Zahlenwert |
 
-### 12.6 REST/JSON — FR-HTTP-01…03
+Firmwaretests für Warnschwellen oder Unterspannungs-Aktorverriegelung gibt es
+nicht: diese Funktionen gehören nicht zum Firmwareumfang. Die BMS-Abschaltung
+wird als Hardwarefunktion separat geprüft.
 
-| ID | Eingabe | Erwartung |
-|---|---|---|
-| UT-API-01 | Beispiel aus §8.1 | 200, Felder korrekt |
-| UT-API-02 | leer, abgeschnitten, Array, `{...}x` | 400 |
-| UT-API-03 | je Pflichtfeld entfernt | 400 |
-| UT-API-04 | unbekanntes oder doppeltes Feld | 400 |
-| UT-API-05 | `"throttle":"5"`, `5.5`, `true`, `null` | 400 |
-| UT-API-06 | throttle ±1000 / ±1001 / 1e30; leds −1 / 1024 | ±1000 ok, sonst 422 |
-| UT-API-07 | `v=2` | 422 |
-| UT-API-08 | gleiche oder kleinere `seq` | 409 |
-| UT-API-09 | neue Session, solange alte frisch / danach | 409 / 200 |
-| UT-API-10 | 513 Byte; `text/plain` | 413; 415 |
-| UT-API-11 | jede Ablehnung oben | Command und Zeitstempel unverändert |
-| UT-API-12 | NRF aktiv, gültiges HTTP | 200, `nrf_priority` |
-| UT-API-13 | Status in IDLE und ACTIVE | alle Felder aus §8.2, Typen korrekt |
+### 12.6 HTTP-API
+
+Es gibt noch keine normativen HTTP-Unit-Testvektoren. Anforderungen und
+UT-IDs werden zusammen mit dem API-Vertrag in WP-05 festgelegt.
 
 ### 12.7 Konfiguration
 
@@ -453,10 +411,10 @@ Testwerte: Warnung 10500 mV, Abschaltung 9900 mV.
 |---|---|---|
 | UT-CFG-01 | leerer Store | Defaults aus §9 |
 | UT-CFG-02 | beschädigte Werte | Defaults, Fehlerflag |
-| UT-CFG-03 | `timeout_ms` = 0, 99, 2001 | 422, unverändert |
+| UT-CFG-03 | Kommando-Timeout ändern | keine Konfigurationsmöglichkeit; bleibt 500 ms |
 | UT-CFG-04 | ein gültiger und ein ungültiger Wert | 422, nichts geändert |
-| UT-CFG-05 | shutdown ≥ warn | 422 |
-| UT-CFG-06 | PUT in ACTIVE | 409 |
+| UT-CFG-05 | Profil mit `gun_min_deg > 0` oder `gun_max_deg < 0` | ungültig, nichts geändert |
+| UT-CFG-06 | gültiges Rohrprofil `gun_min_deg ≤ 0 ≤ gun_max_deg` | atomar gespeichert und für die Rohrabbildung verwendet |
 
 ## 13. Target-Tests und Hardware-Abnahme
 
@@ -468,9 +426,9 @@ Testwerte: Warnung 10500 mV, Abschaltung 9900 mV.
 | TT-02 | NVS schreiben, lesen, Löschen → Defaults | §9 |
 | TT-03 | Watchdog-Auslösung → Reset-Grund Watchdog | NFR-SAFE-01 |
 | TT-04 | LEDC-Frequenz und Duty über Treiber-API | FR-DRV-01, FR-GUN-01 |
-| TT-05 | Control-Zyklus 10 ms, Jitter < 2 ms bei HTTP-Last | FR-CMD-03 |
+| TT-05 | Control-Zyklus 10 ms, Jitter < 2 ms | FR-CMD-03 |
 | TT-06 | ohne NRF24/AS5600/MCP23017: Boot ohne Absturz, Fehlerflags | §4 |
-| TT-07 | HTTP über Loopback: 200 und 400 | FR-HTTP-01/02 |
+| TT-07 | HTTP-API-Integrationstest(s), nach API-Design in WP-05 festzulegen | freigegebener HTTP-Vertrag |
 
 ### 13.2 Manuelle Abnahme
 
@@ -484,12 +442,12 @@ Der Agent schreibt daraus `docs/HARDWARE_ACCEPTANCE.md` mit Schritten und leeren
 | HW-04 | NRF gegen HTTP | nur NRF, ≤ 100 ms ±20 |
 | HW-05 | WLAN/Server 30 s trennen | NRF ununterbrochen |
 | HW-06 | Sender 60 s | ≥ 50 gültige Frames/s in ≥ 95 % der Zeit |
-| HW-07 | Turm links/rechts/Grenzen | Start ≤ 300 ms, Grenzen ±5° |
-| HW-08 | Rohr Min/Neutral/Max | ±2° |
+| HW-07 | Turm kontinuierlich links/rechts | Start ≤ 300 ms, keine Anschläge, Schleifring funktioniert, Winkelanzeige plausibel |
+| HW-08 | Rohr Min/0°/Max des Panzerprofils | ±2°, keine Pulse außerhalb 1000–2000 µs |
 | HW-09 | 10 LEDs einzeln und gemeinsam | ≤ 200 ms, Strom gemessen |
 | HW-10 | Spannungen 9,0–12,6 V | ±2 % |
-| HW-11 | Schwellen unter Last | ±0,15 V Pack, Sperre ≤ 1 s nach Unterschreiten |
-| HW-12 | alle Verbraucher gleichzeitig, Motoren kurz blockiert | kein Brownout, BMS und Sicherung lösen nicht aus, Strom protokolliert |
+| HW-11 | BMS-Unterspannungsabschaltung | vom BMS nach Datenblatt/Messung ausgelöst; keine Firmware-Sperre behauptet |
+| HW-12 | alle Verbraucher gleichzeitig, Motoren kurz blockiert | kein Brownout, BMS/Sicherung/Schleifring funktionieren, Strom protokolliert |
 | HW-13 | Watchdog mit angeschlossenen Motoren | keine Bewegung über den Reset |
 | HW-14 | BMS vor Einbau: Zellspannungen nach Vollladen | keine Zelle > 4,25 V |
 | HW-15 | Zugriff von außerhalb des Netzes | nicht erreichbar |
@@ -498,9 +456,9 @@ Der Agent schreibt daraus `docs/HARDWARE_ACCEPTANCE.md` mit Schritten und leeren
 
 | Phase | Inhalt | Fertig, wenn |
 |---|---|---|
-| 1 Fundament | Gerüst, CI, CRC/Frame, nRF24, Quellenwahl, Konfiguration, Watchdog, WLAN, HTTP-API | UT-CRC, NRF, CMD (ohne Rampe/Servo/LED-Anteile), API, CFG und TT-01…03, 06, 07 grün |
-| 2 Antrieb und Turm | Mischung, Rampe, H-Brücken, Encoder, AS5600, Turm, Rohr, Batterie | UT-CMD vollständig außer LED-Anteil, MIX, RMP, HBR, TUR, GUN, BAT und TT-04, 05 grün |
-| 3 Licht und Betrieb | MCP23017, Status vollständig, `docs/API.md`, Abnahmeprotokoll | UT-LED und alle UT-CMD grün; Dokumente vorhanden |
+| 1 Fundament | Gerüst, CI, CRC/Frame, nRF24, Quellenwahl, Konfiguration, Watchdog, WLAN-Grundlage | UT-CRC, NRF, CMD (ohne Rampe/Servo/LED-Anteile), CFG und TT-01…03, 06 grün; HTTP-API ausstehend |
+| 2 Antrieb und Turm | Mischung, Rampe, H-Brücken, Encoder, AS5600, kontinuierlicher Turm, Rohrprofil, Batterie-Telemetrie | UT-CMD vollständig außer LED-Anteil, MIX, RMP, HBR, TUR, GUN, BAT und TT-04, 05 grün |
+| 3 Licht und Betrieb | MCP23017, Status vollständig, API-Vertrag in separatem WP-05, Abnahmeprotokoll | UT-LED und alle UT-CMD grün; Dokumente vorhanden |
 | 4 Zurückgestellt | IR, Kamera, Sound, Outdoor-RF, Turm-ESP32 | nur nach eigener Freigabe |
 
 Die Matrix Anforderung → Test → Ergebnis erzeugt der Agent aus Testnamen und -berichten.
@@ -509,17 +467,17 @@ Die Matrix Anforderung → Test → Ergebnis erzeugt der Agent aus Testnamen und
 
 | Offen | Nötiger Nachweis |
 |---|---|
-| Batterieschwellen | Messungen unter Last |
+| BMS-/Batterieschutzdesign | durch BMS-Datenblatt und Hardwareprüfung; keine Firmwareabschaltung |
 | Kettenmotoren, Encoder, Blockierströme, Sicherungswert | Datenblätter, Messung |
-| Turmmotor, Treiber, Winkelgrenzen, Magnetmontage | CAD, Inbetriebnahme |
-| Rohr-Grenzen | Verfahrweg messen |
+| Turmmotor, Treiber, Schleifring, Magnetmontage | Datenblatt, CAD, Inbetriebnahme |
+| Panzerspezifische Rohrwinkel | Panzerprofil konfigurieren; mechanischen Verfahrweg messen |
 | Funkkanal und Adresse | Funktest |
 | Vorgeschlagene Pins, LED-Zwecke | Aufbau |
 
 | Risiko | Gegenmaßnahme |
 |---|---|
 | NRF-Störung oder Replay | CRC, Sequenz, kurzer Timeout |
-| Turmmagnet nicht auf der Achse montierbar (Kabeldurchführung) | früh im CAD klären |
+| Schleifring- oder Kabelführung begrenzt die Turmumdrehung | Schleifringdimensionierung und Drehprüfung im CAD/Abnahme |
 | L298N: hoher Spannungsabfall, begrenzter Strom | Blockierstrom messen |
-| Günstiges BMS mit groben Schwellen | Software-Sperre, HW-14 |
+| Günstiges BMS mit groben Schwellen | BMS-Datenblatt prüfen, HW-14; keine Firmwareabschaltung |
 | 5-V-Einbruch durch Servo/Turmmotor | Step-down ≥ 3 A, HW-12 |

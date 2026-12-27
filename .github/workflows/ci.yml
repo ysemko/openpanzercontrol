@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-24.04
+    env:
+      CC: clang-18
+      CXX: clang++-18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure host tests
+        run: cmake -S test/host -B build/host -DCMAKE_BUILD_TYPE=Debug
+      - name: Build and run host tests
+        run: |
+          cmake --build build/host --parallel
+          ctest --test-dir build/host --output-on-failure
+
+  firmware:
+    runs-on: ubuntu-24.04
+    container:
+      image: espressif/idf:v6.1.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify ESP-IDF version
+        run: test "$(idf.py --version)" = "ESP-IDF v6.1.1"
+      - name: Build firmware
+        run: |
+          idf.py set-target esp32
+          idf.py build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ github.sha }}
+          path: build/openpanzercontrol.bin
+          if-no-files-found: error
+
+  target-test-app:
+    runs-on: ubuntu-24.04
+    container:
+      image: espressif/idf:v6.1.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify ESP-IDF version
+        run: test "$(idf.py --version)" = "ESP-IDF v6.1.1"
+      - name: Build target-test app
+        run: idf.py -C test/target set-target esp32 build

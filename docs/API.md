@@ -1,11 +1,11 @@
 # Open Panzer Control API
 
-This document is the implementation target for the HTTP and JSON interface.
-The `/api/v1/command`, `/api/v1/status`, and `/api/v1/config` endpoints are
-specified in `docs/Functionality/RC-Panzer-FSD.md`.
+The HTTP API is intentionally not specified yet.
 
-Implementation and verification status:
+No endpoint, JSON schema, HTTP status semantics, authentication model, or
+configuration interface is currently approved. A later API phase must define
+and approve these parts before implementation.
 
-- Command endpoint: pending
-- Status endpoint: pending
-- Configuration endpoint: pending
+The existing `docs/Functionality/RC-Panzer-FSD.md` §8 now records only this
+deferral. Earlier example endpoints or payloads must not be treated as an
+implementation contract.
